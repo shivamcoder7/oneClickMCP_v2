@@ -43,11 +43,11 @@ export function DeploymentPanel({
         }),
       });
 
-      if (!response.ok) {
-        throw new Error(`Deployment failed: ${response.statusText}`);
-      }
-
       const result = await response.json();
+      
+      if (!response.ok) {
+        throw new Error(result.error || `Deployment failed: ${response.statusText}`);
+      }
       
       setDeploymentStatus({
         status: 'success',
@@ -57,11 +57,25 @@ export function DeploymentPanel({
       });
 
     } catch (error) {
+      // Try to parse error response for better error messages
+      let errorMessage = error.message;
+      let buildLog = deploymentStatus.buildLog || [];
+      
+      try {
+        if (error.response) {
+          const errorData = await error.response.json();
+          errorMessage = errorData.error || errorMessage;
+          buildLog = errorData.buildLog || buildLog;
+        }
+      } catch (parseError) {
+        // If we can't parse the error response, use the original error
+      }
+      
       setDeploymentStatus({
         status: 'error',
         url: null,
-        error: error.message,
-        buildLog: deploymentStatus.buildLog || []
+        error: errorMessage,
+        buildLog
       });
     }
   };
@@ -188,9 +202,12 @@ export function DeploymentPanel({
         <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 mb-6">
           <div className="text-center">
             <div className="text-4xl mb-3">⚡</div>
-            <h3 className="text-lg font-semibold text-gray-900 mb-2">Quick Deploy (Recommended)</h3>
+            <h3 className="text-lg font-semibold text-gray-900 mb-2">Deploy to Cloudflare Workers</h3>
             <p className="text-gray-600 mb-4">
-              Deploy using our managed service. No Cloudflare configuration required.
+              {process.env.ENABLE_REAL_DEPLOYMENT === 'true' 
+                ? 'Deploy directly to your Cloudflare Workers account. Configure your credentials in the advanced section.'
+                : 'Simulated deployment for testing. Enable real deployment in your environment configuration.'
+              }
             </p>
             
             {deploymentStatus.status === 'idle' && (
@@ -227,6 +244,20 @@ export function DeploymentPanel({
           {showAdvanced && (
             <div className="border-t p-4">
               <div className="space-y-4">
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mb-4">
+                  <div className="flex items-center">
+                    <span className="text-blue-600 mr-2">ℹ️</span>
+                    <span className="text-sm text-blue-800">
+                      Real deployment: <strong>{process.env.ENABLE_REAL_DEPLOYMENT === 'true' ? 'Enabled' : 'Disabled'}</strong>
+                    </span>
+                  </div>
+                  {process.env.ENABLE_REAL_DEPLOYMENT !== 'true' && (
+                    <p className="text-xs text-blue-700 mt-1">
+                      Set ENABLE_REAL_DEPLOYMENT=true in your .env file to enable real deployments.
+                    </p>
+                  )}
+                </div>
+                
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
                     Cloudflare API Token

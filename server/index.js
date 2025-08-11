@@ -52,9 +52,22 @@ app.post('/api/deploy', async (req, res) => {
 
   } catch (error) {
     console.error('Deployment error:', error);
-    res.status(500).json({
-      error: error.message || 'Deployment failed',
-      buildLog: error.buildLog || []
+    
+    // Determine appropriate error status code
+    let statusCode = 500;
+    let errorMessage = error.message || 'Deployment failed';
+    
+    if (error.message?.includes('API Token') || error.message?.includes('Account ID')) {
+      statusCode = 401; // Unauthorized - missing credentials
+      errorMessage = 'Cloudflare credentials not configured. Please set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in your environment.';
+    } else if (error.message?.includes('Command failed')) {
+      statusCode = 422; // Unprocessable Entity - deployment command failed
+    }
+    
+    res.status(statusCode).json({
+      error: errorMessage,
+      buildLog: error.buildLog || [],
+      success: false
     });
   }
 });

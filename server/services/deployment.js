@@ -2,6 +2,9 @@ import JSZip from 'jszip';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { spawn } from 'child_process';
+import { promisify } from 'util';
+import os from 'os';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -332,31 +335,171 @@ function generateInstructions(projectData) {
 }
 
 /**
- * Simulate Cloudflare deployment
- * In a real implementation, this would use the Cloudflare API
+ * Deploy MCP server to Cloudflare Workers using Wrangler CLI
  */
 export async function deployToCloudflare({ projectName, serverCode, config }) {
-  // Simulate deployment process
-  const buildLog = [
-    "🔨 Building MCP server...",
-    "📦 Installing dependencies...",
-    "🔍 Type checking...",
-    "✅ Build successful!",
-    "🚀 Deploying to Cloudflare Workers...",
-    "🌐 Configuring routes...",
-    "✅ Deployment successful!"
-  ];
+  const buildLog = [];
+  const addLog = (message) => {
+    buildLog.push(message);
+    console.log(message);
+  };
+
+  try {
+    // Check if real deployment is enabled
+    if (process.env.ENABLE_REAL_DEPLOYMENT !== 'true') {
+      return await simulateDeployment(projectName, buildLog);
+    }
+
+    // Validate Cloudflare credentials
+    if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
+      throw new Error('Cloudflare API Token and Account ID are required for deployment. Please set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in your environment.');
+    }
+
+    addLog('🔨 Setting up deployment environment...');
+    
+    // Create temporary directory for deployment
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-deploy-'));
+    const projectDir = path.join(tempDir, projectName);
+    await fs.mkdir(projectDir, { recursive: true });
+
+    addLog('📁 Writing project files...');
+    
+    // Write all project files to temp directory
+    for (const [filePath, content] of Object.entries(serverCode.files)) {
+      const fullPath = path.join(projectDir, filePath);
+      const dir = path.dirname(fullPath);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(fullPath, content, 'utf8');
+    }
+
+    addLog('📦 Installing dependencies...');
+    
+    // Install dependencies
+    await runCommand('npm', ['install'], projectDir, addLog);
+
+    addLog('🔍 Running type check...');
+    
+    // Run type check if TypeScript is configured
+    try {
+      await runCommand('npm', ['run', 'type-check'], projectDir, addLog);
+    } catch (error) {
+      // Type check is optional, continue if it fails
+      addLog('⚠️ Type check failed, continuing with deployment...');
+    }
+
+    addLog('🚀 Deploying to Cloudflare Workers...');
+    
+    // Set up Wrangler environment
+    const env = {
+      ...process.env,
+      CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    };
+
+    // Deploy with Wrangler
+    const deployOutput = await runCommand('npx', ['wrangler', 'deploy'], projectDir, addLog, env);
+    
+    // Extract deployment URL from Wrangler output
+    const deploymentUrl = extractDeploymentUrl(deployOutput) || 
+      `https://${projectName.toLowerCase().replace(/[^a-z0-9]/g, '-')}.${process.env.CLOUDFLARE_ACCOUNT_ID}.workers.dev`;
+
+    addLog('✅ Deployment successful!');
+    addLog(`🌐 Your MCP server is live at: ${deploymentUrl}`);
+
+    // Clean up temporary directory
+    await fs.rm(tempDir, { recursive: true, force: true });
+
+    return {
+      url: deploymentUrl,
+      buildLog
+    };
+
+  } catch (error) {
+    addLog(`❌ Deployment failed: ${error.message}`);
+    
+    // Return error with build log
+    const deployError = new Error(error.message);
+    deployError.buildLog = buildLog;
+    throw deployError;
+  }
+}
+
+/**
+ * Fallback to simulated deployment when real deployment is disabled
+ */
+async function simulateDeployment(projectName, buildLog) {
+  const addLog = (message) => buildLog.push(message);
+  
+  addLog('🔨 Building MCP server... (simulated)');
+  addLog('📦 Installing dependencies... (simulated)');
+  addLog('🔍 Type checking... (simulated)');
+  addLog('✅ Build successful! (simulated)');
+  addLog('🚀 Deploying to Cloudflare Workers... (simulated)');
+  addLog('🌐 Configuring routes... (simulated)');
+  addLog('✅ Deployment successful! (simulated)');
+  addLog('⚠️ This was a simulated deployment. Enable real deployment in .env');
 
   // Simulate deployment delay
   await new Promise(resolve => setTimeout(resolve, 3000));
 
-  // Generate a mock deployment URL
   const deploymentUrl = `https://${projectName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-mcp.${generateRandomId()}.workers.dev`;
 
   return {
     url: deploymentUrl,
     buildLog
   };
+}
+
+/**
+ * Run a command and capture its output
+ */
+async function runCommand(command, args, cwd, logger, env = process.env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      stdio: 'pipe'
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.on('data', (data) => {
+      const output = data.toString();
+      stdout += output;
+      if (logger) {
+        logger(output.trim());
+      }
+    });
+
+    child.stderr.on('data', (data) => {
+      const output = data.toString();
+      stderr += output;
+      if (logger) {
+        logger(output.trim());
+      }
+    });
+
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve(stdout);
+      } else {
+        reject(new Error(`Command failed with code ${code}: ${stderr}`));
+      }
+    });
+
+    child.on('error', (error) => {
+      reject(new Error(`Failed to execute command: ${error.message}`));
+    });
+  });
+}
+
+/**
+ * Extract deployment URL from Wrangler output
+ */
+function extractDeploymentUrl(output) {
+  const urlMatch = output.match(/https:\/\/[^\s]+\.workers\.dev/i);
+  return urlMatch ? urlMatch[0] : null;
 }
 
 /**
